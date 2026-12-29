@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
@@ -70,9 +71,15 @@ function publish(testFile, attempts) {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### '+testFile+' — '+verdict+'\n\n'+
       attempts.map(a=>'- Attempt '+a.number+': '+(a.passed?'passed':'failed')+' · '+a.durationMs+' ms').join('\n')+'\n\n');
   }
-  // A single check annotation per failed file, readable by ReproTrace without an inbound tunnel.
-  const data = JSON.stringify({testFile,attempts}).replaceAll('%','%25').replaceAll('\r','%0D').replaceAll('\n','%0A');
-  console.log('::notice title=ReproTrace v1::REPROTRACE_V1 '+data);
+  // Check annotations are capped at 4096 characters. Group and number parts
+  // so the dashboard can reassemble them even if GitHub changes their order.
+  const payload = gzipSync(JSON.stringify({testFile,attempts})).toString('base64');
+  const chunks = payload.match(/.{1,3500}/g);
+  const id = randomUUID();
+  chunks.forEach((part,i) => {
+    const header = ['REPROTRACE_V2',id,i+1,chunks.length].join(' ');
+    console.log('::notice title=ReproTrace retries::'+header+' '+part);
+  });
 }
 
 // Docker needs the mount point to exist before the parent becomes read-only.
