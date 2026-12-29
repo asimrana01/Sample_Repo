@@ -1,61 +1,31 @@
 name: CI
-on: [push, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      fixture:
+        description: Test selection (broken is an intentional failure for verifying retries)
+        type: choice
+        options: [suite, broken, stable, users]
+        default: suite
+
+permissions:
+  contents: read
+
 jobs:
   test:
+    name: ReproTrace Docker tests
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_PASSWORD: test
-        ports: ["5432:5432"]
-        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
-      - run: npm install
-      - run: npm test
+          node-version: 22
+      - name: Run tests and reproduce failures five times
         env:
-          DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
-      - name: Report test failure to ReproTrace
-        if: failure()
-        env:
-          REPROTRACE_URL: ${{ secrets.REPROTRACE_URL }}
-          REPROTRACE_SECRET: ${{ secrets.REPROTRACE_SECRET }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          TEST_FILE: test/users.test.js
-        run: |
-          node --input-type=module -e '
-            import crypto from "node:crypto";
-
-            const baseUrl = (process.env.REPROTRACE_URL || "").replace(/\/+$/, "");
-            const secret = process.env.REPROTRACE_SECRET || "";
-            if (!baseUrl || !secret) {
-              throw new Error("Missing REPROTRACE_URL or REPROTRACE_SECRET.");
-            }
-
-            const body = JSON.stringify({
-              repo: process.env.REPO,
-              sha: process.env.SHA,
-              testFile: process.env.TEST_FILE,
-            });
-            const signature = crypto
-              .createHmac("sha256", secret)
-              .update(body, "utf8")
-              .digest("hex");
-
-            const res = await fetch(`${baseUrl}/webhook`, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "x-signature-256": `sha256=${signature}`,
-              },
-              body,
-            });
-            if (!res.ok) {
-              throw new Error(`ReproTrace webhook returned HTTP ${res.status}`);
-            }
-          '
+          FIXTURE: ${{ inputs.fixture || 'suite' }}
+        run: node .github/scripts/reproduce.mjs
