@@ -63,22 +63,22 @@ function attempt(file, number) {
   }
 }
 
-function publish(testFile, attempts) {
+function publish(testFile, attempts, firstPass = false) {
   const passed = attempts.filter(a=>a.passed).length;
-  const verdict = passed===5 ? 'Not reproduced' : passed===0 ? 'Consistent failure' : 'Flaky';
-  console.log(testFile+' — '+verdict+' ('+passed+'/5 passed)');
+  const verdict = firstPass ? 'Passed first try' : passed===5 ? 'Not reproduced' : passed===0 ? 'Consistent failure' : 'Flaky';
+  console.log(testFile+' — '+verdict+' ('+passed+'/'+attempts.length+' passed)');
   if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### '+testFile+' — '+verdict+'\n\n'+
       attempts.map(a=>'- Attempt '+a.number+': '+(a.passed?'passed':'failed')+' · '+a.durationMs+' ms').join('\n')+'\n\n');
   }
   // Check annotations are capped at 4096 characters. Group and number parts
   // so the dashboard can reassemble them even if GitHub changes their order.
-  const payload = gzipSync(JSON.stringify({testFile,attempts})).toString('base64');
+  const payload = gzipSync(JSON.stringify({testFile,attempts,firstPass})).toString('base64');
   const chunks = payload.match(/.{1,3500}/g);
   const id = randomUUID();
   chunks.forEach((part,i) => {
     const header = ['REPROTRACE_V2',id,i+1,chunks.length].join(' ');
-    console.log('::notice title=ReproTrace retries::'+header+' '+part);
+    console.log('::notice title=RepoTrace test results::'+header+' '+part);
   });
 }
 
@@ -92,7 +92,11 @@ try {
     '--no-audit','--no-fund',...(existsSync('package-lock.json')?[]:['--package-lock=false']));
   if (run('docker',['image','inspect',pgImage]).code !== 0) docker('pull',pgImage);
   for (const file of files) {
-    if (attempt(file,0).passed) continue;
+    const initial = attempt(file,0);
+    if (initial.passed) {
+      publish(file, [{ ...initial, number: 1 }], true);
+      continue;
+    }
     process.exitCode = 1;
     const attempts = [];
     for (let n=1;n<=5;n++) attempts.push(attempt(file,n));
